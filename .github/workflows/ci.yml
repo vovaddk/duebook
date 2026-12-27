@@ -1,0 +1,116 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+env:
+    PHP_VERSION: '8.4'
+    NODE_VERSION: '22'
+
+jobs:
+    static:
+        name: Style, types and build
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+              with:
+                  php-version: ${{ env.PHP_VERSION }}
+                  extensions: intl, mbstring, pdo_sqlite
+                  coverage: none
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: ${{ env.NODE_VERSION }}
+                  cache: npm
+            - run: composer install --no-interaction --no-progress
+            - run: composer audit
+            - run: composer lint:check
+            - run: composer types:check
+            - run: npm ci
+            # ESLint and tsc read the route helpers that the build generates.
+            - run: npm run build
+            - run: npm run lint
+            - run: npm run types:check
+            - run: npm run format:check
+
+    tests:
+        name: PHP tests (${{ matrix.database }})
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        strategy:
+            fail-fast: false
+            matrix:
+                database: [sqlite, pgsql]
+        services:
+            postgres:
+                image: postgres:18
+                env:
+                    POSTGRES_USER: duebook
+                    POSTGRES_PASSWORD: duebook
+                    POSTGRES_DB: duebook_test
+                ports: ['5432:5432']
+                options: >-
+                    --health-cmd "pg_isready -U duebook -d duebook_test"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+              with:
+                  php-version: ${{ env.PHP_VERSION }}
+                  extensions: intl, mbstring, pdo_sqlite, pdo_pgsql
+                  coverage: none
+            - run: composer install --no-interaction --no-progress
+            - name: Tests on SQLite
+              if: matrix.database == 'sqlite'
+              run: vendor/bin/pest
+            - name: Tests on PostgreSQL, concurrency included
+              if: matrix.database == 'pgsql'
+              run: vendor/bin/pest
+              env:
+                  DB_CONNECTION: pgsql
+                  DB_HOST: 127.0.0.1
+                  DB_PORT: 5432
+                  DB_DATABASE: duebook_test
+                  DB_USERNAME: duebook
+                  DB_PASSWORD: duebook
+                  # Without this, a missing PostgreSQL would skip the concurrency tests and look green.
+                  REQUIRE_POSTGRES: 1
+
+    browser:
+        name: Browser tests and axe
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+              with:
+                  php-version: ${{ env.PHP_VERSION }}
+                  extensions: intl, mbstring, pdo_sqlite
+                  coverage: none
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: ${{ env.NODE_VERSION }}
+                  cache: npm
+            - run: composer install --no-interaction --no-progress
+            - run: npm ci
+            - run: npm run build
+            - run: npx playwright install --with-deps --only-shell chromium
+            - run: npm run e2e
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              if: failure()
+              with:
+                  name: browser-tests
+                  path: storage/framework/testing/e2e
+                  retention-days: 7
