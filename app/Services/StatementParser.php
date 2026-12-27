@@ -44,10 +44,6 @@ final class StatementParser
             throw new RuleViolation('statement_no_rows');
         }
 
-        if (count($records) > self::MAX_ROWS) {
-            throw new RuleViolation('statement_too_long', ['max' => self::MAX_ROWS]);
-        }
-
         $rows = [];
         $outgoing = 0;
         $broken = [];
@@ -129,6 +125,11 @@ final class StatementParser
         while (($record = fgetcsv($stream, null, $separator, '"', '')) !== false) {
             if ($record !== [null] && trim(implode('', $record)) !== '') {
                 $records[] = array_map(strval(...), $record);
+            }
+
+            // Checked while reading, so a long file is refused before it fills the memory. The header is not a row.
+            if (count($records) > self::MAX_ROWS + 1) {
+                throw new RuleViolation('statement_too_long', ['max' => self::MAX_ROWS]);
             }
         }
 

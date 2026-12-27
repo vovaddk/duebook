@@ -61,6 +61,11 @@ final readonly class ManageTeam
                 throw new RuleViolation('invitation_expired');
             }
 
+            // Covers an invitation sent at the very moment its author lost the role.
+            if ($company->memberships()->where('user_id', $invitation->invited_by)->where('role', Role::Owner)->doesntExist()) {
+                throw new RuleViolation('invitation_expired');
+            }
+
             if (Str::lower($user->email) !== $invitation->email) {
                 throw new RuleViolation('invitation_for_someone_else', ['email' => $invitation->email]);
             }
@@ -78,6 +83,11 @@ final readonly class ManageTeam
         $this->keepingAnOwner($company, $membership, function (Membership $membership) use ($actor, $role): void {
             $previous = $membership->role;
             $membership->update(['role' => $role]);
+
+            if ($role !== Role::Owner) {
+                $this->withdrawInvitationsBy($membership);
+            }
+
             $this->audit->record('member.role_changed', $membership, $actor, [
                 'from' => $previous->value, 'to' => $role->value,
             ], $membership->user()->firstOrFail()->name);
@@ -88,8 +98,15 @@ final readonly class ManageTeam
     {
         $this->keepingAnOwner($company, $membership, function (Membership $membership) use ($actor): void {
             $membership->delete();
+            $this->withdrawInvitationsBy($membership);
             $this->audit->record('member.removed', $membership, $actor, [], $membership->user()->firstOrFail()->name);
         });
+    }
+
+    /** Without this, an owner could invite a second address of their own and come back after being removed. */
+    private function withdrawInvitationsBy(Membership $membership): void
+    {
+        Invitation::query()->where('invited_by', $membership->user_id)->whereNull('accepted_at')->delete();
     }
 
     /**

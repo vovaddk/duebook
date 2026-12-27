@@ -220,3 +220,39 @@ test('the last owner cannot leave or step down', function () {
 
     expect($membership->refresh()->role)->toBe(Role::Owner);
 });
+
+test('the invitations of an owner stop working once they lose the role', function (string $change) {
+    Mail::fake();
+    [$company, $owner] = company();
+    $leaving = User::factory()->create();
+    $membership = Membership::create(['company_id' => $company->id, 'user_id' => $leaving->id, 'role' => Role::Owner]);
+    $url = app(ManageTeam::class)->invite($company, $leaving, 'second-address@example.com', Role::Owner);
+    $kept = app(ManageTeam::class)->invite($company, $owner, 'colleague@example.com', Role::Viewer);
+
+    $this->actingAs($owner);
+    $change === 'removed'
+        ? $this->delete(route('team.remove', [$company, $membership]))->assertSessionHasNoErrors()
+        : $this->put(route('team.update', [$company, $membership]), ['role' => 'viewer'])->assertSessionHasNoErrors();
+
+    $this->actingAs(User::factory()->create(['email' => 'second-address@example.com']))->post($url)->assertNotFound();
+    $this->actingAs(User::factory()->create(['email' => 'colleague@example.com']))->post($kept)->assertRedirect(route('dashboard', $company));
+})->with(['removed', 'demoted']);
+
+test('an invitation from someone who is no longer an owner is refused', function () {
+    Mail::fake();
+    [$company] = company();
+    $url = app(ManageTeam::class)->invite($company, User::factory()->create(), 'late@example.com', Role::Owner);
+
+    $this->actingAs(User::factory()->create(['email' => 'late@example.com']))->post($url)->assertSessionHasErrors('rule');
+});
+
+test('only owners see who was invited in the activity log', function () {
+    Mail::fake();
+    [$company, $owner] = company();
+    app(ManageTeam::class)->invite($company, $owner, 'private@example.com', Role::Viewer);
+    $viewer = User::factory()->create();
+    Membership::create(['company_id' => $company->id, 'user_id' => $viewer->id, 'role' => Role::Viewer]);
+
+    $this->actingAs($owner)->get(route('activity', $company))->assertOk()->assertSee('private@example.com');
+    $this->actingAs($viewer)->get(route('activity', $company))->assertOk()->assertDontSee('private@example.com');
+});

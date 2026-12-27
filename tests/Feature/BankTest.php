@@ -148,3 +148,10 @@ test('missing columns are named in the reader\'s language', function () {
     $this->actingAs($this->user)->post(route('bank.import', $this->company), ['statement' => UploadedFile::fake()->createWithContent('a.csv', "Дата;Разом\n10.06.2026;1\n")])
         ->assertSessionHasErrors(['rule' => 'Не знайдено стовпців: сума.']);
 });
+
+test('a statement may have the largest number of rows and not one more', function () {
+    $rows = "Date;Amount\n".str_repeat("2026-06-10;-1\n", StatementParser::MAX_ROWS);
+
+    expect(app(StatementParser::class)->parse($rows)['outgoing'])->toBe(StatementParser::MAX_ROWS);
+    expectRule('statement_too_long', fn () => app(StatementParser::class)->parse($rows."2026-06-10;-1\n"));
+});
